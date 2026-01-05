@@ -217,7 +217,7 @@ fn print_accounts() -> Result<(), Box<dyn std::error::Error>> {
                     comfy_table::Cell::new(quota_str)
                 ]);
             }
-            println!("{{table}}");
+            println!("{table}");
         },
         Err(e) => eprintln!("{} {}", "Error listing accounts:".red(), e),
     }
