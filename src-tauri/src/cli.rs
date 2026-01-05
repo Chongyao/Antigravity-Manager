@@ -4,6 +4,7 @@ use crate::core::service::start_proxy_server_core;
 use crate::modules::config::load_app_config;
 use inquire::{Select, Text, Confirm};
 use crate::models::{TokenData};
+use chrono::{DateTime, Utc};
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
@@ -25,6 +26,8 @@ pub enum Commands {
         #[command(subcommand)]
         action: AccountAction,
     },
+    /// Show server status (connects to running server)
+    Status,
     /// Interactive mode (REPL)
     Interactive,
 }
@@ -47,13 +50,13 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Some(Commands::Start { port }) => handle_start(port).await,
         Some(Commands::Account { action }) => handle_account(action).await,
+        Some(Commands::Status) => handle_status().await,
         Some(Commands::Interactive) => handle_interactive().await,
         None => handle_interactive().await,
     }
 }
 
 async fn handle_start(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
-    // ... existing handle_start implementation ...
     println!("{}", "Starting Antigravity Proxy Server...".green().bold());
     
     let mut config = match load_app_config() {
@@ -91,12 +94,36 @@ async fn handle_account(action: AccountAction) -> Result<(), Box<dyn std::error:
     }
 }
 
+async fn handle_status() -> Result<(), Box<dyn std::error::Error>> {
+    let config = load_app_config()?.proxy;
+    let url = format!("http://127.0.0.1:{}/healthz", config.port);
+    
+    match reqwest::get(&url).await {
+        Ok(resp) => {
+            if resp.status().is_success() {
+                 println!("{}", "✓ Server is running".green().bold());
+                 println!("  URL: {}", url.replace("/healthz", ""));
+                 // TODO: Fetch more detailed status if endpoint supports it
+            } else {
+                 println!("{} (Status: {})", "✗ Server returned error".red(), resp.status());
+            }
+        },
+        Err(_) => {
+             println!("{}", "✗ Server is NOT running (or not reachable)".red());
+        }
+    }
+    Ok(())
+}
+
 async fn refresh_all_quotas_cli() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", "Refreshing all quotas... this may take a while.".cyan());
     let mut accounts = crate::modules::account::list_accounts()?;
     
     for acc in &mut accounts {
         print!("  Refreshing {}... ", acc.email);
+        use std::io::Write;
+        std::io::stdout().flush()?;
+        
         match crate::modules::account::fetch_quota_with_retry(acc).await {
             Ok(quota) => {
                 let _ = crate::modules::account::update_account_quota(&acc.id, quota);
@@ -150,7 +177,23 @@ fn print_accounts() -> Result<(), Box<dyn std::error::Error>> {
                         "No models".dimmed().to_string()
                     } else {
                         quota.models.iter()
-                            .map(|m| format!("{}: {}%", m.name, m.percentage))
+                            .map(|m| {
+                                let reset_info = if let Ok(parsed_time) = DateTime::parse_from_rfc3339(&m.reset_time) {
+                                    let now = Utc::now();
+                                    let diff = parsed_time.with_timezone(&Utc) - now;
+                                    if diff.num_seconds() > 0 {
+                                        let hours = diff.num_hours();
+                                        let minutes = diff.num_minutes() % 60;
+                                        format!("(in {}h {}m)", hours, minutes).yellow()
+                                    } else {
+                                        "".to_string().normal()
+                                    }
+                                } else {
+                                    "".to_string().normal()
+                                };
+                                
+                                format!("{}: {}% {}", m.name.cyan(), m.percentage, reset_info)
+                            })
                             .collect::<Vec<_>>()
                             .join("\n")
                     }
@@ -167,14 +210,14 @@ fn print_accounts() -> Result<(), Box<dyn std::error::Error>> {
                 };
 
                 table.add_row(vec![
-                    acc.email.clone(),
-                    acc.name.clone().unwrap_or_default(),
-                    acc.id.clone(),
-                    status_str,
-                    quota_str
+                    comfy_table::Cell::new(&acc.email).add_attribute(comfy_table::Attribute::Bold),
+                    comfy_table::Cell::new(&acc.name.clone().unwrap_or_default()),
+                    comfy_table::Cell::new(&acc.id).fg(comfy_table::Color::DarkGrey),
+                    comfy_table::Cell::new(status_str),
+                    comfy_table::Cell::new(quota_str)
                 ]);
             }
-            println!("{table}");
+            println!("{{table}}");
         },
         Err(e) => eprintln!("{} {}", "Error listing accounts:".red(), e),
     }
@@ -243,6 +286,7 @@ async fn handle_interactive() -> Result<(), Box<dyn std::error::Error>> {
             "List Accounts",
             "Refresh All Quotas",
             "Switch Active Account",
+            "Check Server Status",
             "Add Account",
             "Remove Account",
             "Start Server (Foreground)",
@@ -255,6 +299,7 @@ async fn handle_interactive() -> Result<(), Box<dyn std::error::Error>> {
             Ok("List Accounts") => print_accounts()?,
             Ok("Refresh All Quotas") => refresh_all_quotas_cli().await?,
             Ok("Switch Active Account") => switch_account_interactive().await?,
+            Ok("Check Server Status") => handle_status().await?,
             Ok("Add Account") => add_account_interactive()?,
             Ok("Remove Account") => remove_account_interactive()?,
             Ok("Start Server (Foreground)") => {

@@ -53,7 +53,14 @@ antigravity_tools start [OPTIONS]
 antigravity_tools start --port 9090
 ```
 
-### 3. Account Management (`account`)
+### 3. Server Status (`status`)
+Check if the proxy server is running and reachable.
+
+```bash
+antigravity_tools status
+```
+
+### 4. Account Management (`account`)
 Quickly manage accounts directly from the command line.
 
 **List Accounts:**
