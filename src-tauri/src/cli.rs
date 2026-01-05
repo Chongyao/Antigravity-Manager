@@ -37,6 +37,10 @@ pub enum AccountAction {
     Add,
     /// Remove an account
     Remove,
+    /// Refresh quotas for all accounts
+    Refresh,
+    /// Switch the active system account
+    Switch,
 }
 
 pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
@@ -44,22 +48,12 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Some(Commands::Start { port }) => handle_start(port).await,
         Some(Commands::Account { action }) => handle_account(action).await,
         Some(Commands::Interactive) => handle_interactive().await,
-        None => {
-            // Default to interactive if running CLI explicitely but no command provided?
-            // Actually main.rs logic says:
-            // if args.len() == 1 -> run GUI
-            // else -> parse CLI
-            // So if we are here, it means some args were passed or main logic chose CLI.
-            // But main.rs: "if cli.command.is_some()"
-            // So if None, main.rs runs GUI.
-            // This branch is technically unreachable unless main.rs logic changes.
-            // But let's be safe:
-            handle_interactive().await
-        }
+        None => handle_interactive().await,
     }
 }
 
 async fn handle_start(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
+    // ... existing handle_start implementation ...
     println!("{}", "Starting Antigravity Proxy Server...".green().bold());
     
     let mut config = match load_app_config() {
@@ -92,7 +86,50 @@ async fn handle_account(action: AccountAction) -> Result<(), Box<dyn std::error:
         AccountAction::List => print_accounts(),
         AccountAction::Add => add_account_interactive(),
         AccountAction::Remove => remove_account_interactive(),
+        AccountAction::Refresh => refresh_all_quotas_cli().await,
+        AccountAction::Switch => switch_account_interactive().await,
     }
+}
+
+async fn refresh_all_quotas_cli() -> Result<(), Box<dyn std::error::Error>> {
+    println!("{}", "Refreshing all quotas... this may take a while.".cyan());
+    let mut accounts = crate::modules::account::list_accounts()?;
+    
+    for acc in &mut accounts {
+        print!("  Refreshing {}... ", acc.email);
+        match crate::modules::account::fetch_quota_with_retry(acc).await {
+            Ok(quota) => {
+                let _ = crate::modules::account::update_account_quota(&acc.id, quota);
+                println!("{}", "✓ Done".green());
+            },
+            Err(e) => println!("{} {}", "✗ Failed:".red(), e),
+        }
+    }
+    println!("{}", "✓ All quotas updated.".green().bold());
+    Ok(())
+}
+
+async fn switch_account_interactive() -> Result<(), Box<dyn std::error::Error>> {
+    let accounts = crate::modules::account::list_accounts()?;
+    if accounts.is_empty() {
+        println!("{}", "No accounts found.".yellow());
+        return Ok(())
+    }
+
+    let options: Vec<String> = accounts.iter()
+        .map(|a| format!("{} ({})", a.email, a.id))
+        .collect();
+
+    let selection = Select::new("Select account to set as active:", options.clone()).prompt()?;
+    let index = options.iter().position(|r| r == &selection).unwrap();
+    let account = &accounts[index];
+
+    println!("{}", format!("Switching to account: {}...", account.email).cyan());
+    match crate::modules::account::switch_account(&account.id).await {
+        Ok(_) => println!("{}", "✓ Account switched successfully!".green().bold()),
+        Err(e) => eprintln!("{} {}", "Error switching account:".red(), e),
+    }
+    Ok(())
 }
 
 fn print_accounts() -> Result<(), Box<dyn std::error::Error>> {
@@ -204,6 +241,8 @@ async fn handle_interactive() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         let options = vec![
             "List Accounts",
+            "Refresh All Quotas",
+            "Switch Active Account",
             "Add Account",
             "Remove Account",
             "Start Server (Foreground)",
@@ -214,6 +253,8 @@ async fn handle_interactive() -> Result<(), Box<dyn std::error::Error>> {
         
         match choice {
             Ok("List Accounts") => print_accounts()?,
+            Ok("Refresh All Quotas") => refresh_all_quotas_cli().await?,
+            Ok("Switch Active Account") => switch_account_interactive().await?,
             Ok("Add Account") => add_account_interactive()?,
             Ok("Remove Account") => remove_account_interactive()?,
             Ok("Start Server (Foreground)") => {

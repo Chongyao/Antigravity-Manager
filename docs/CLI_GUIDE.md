@@ -62,6 +62,18 @@ Displays a formatted table of all accounts, including their ID, status, and deta
 antigravity_tools account list
 ```
 
+**Refresh Quotas:**
+Fetch and update the latest quota information for all accounts.
+```bash
+antigravity_tools account refresh
+```
+
+**Switch Active Account:**
+Change the account used by the system (injects tokens into the local database).
+```bash
+antigravity_tools account switch
+```
+
 **Add Account (Interactive):**
 ```bash
 antigravity_tools account add
