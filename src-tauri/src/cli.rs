@@ -118,8 +118,8 @@ async fn handle_start(port: Option<u16>) -> Result<(), Box<dyn std::error::Error
                                         println!("Refresh failed: {}", e);
                                     }
                                 }
-                                b'c' | b'C' => {}
-                                _ => {}
+                                b'c' | b'C' => {} // Force redraw
+                                _ => {} // Ignore other keys
                             }
                         }
                     }
@@ -302,9 +302,8 @@ async fn handle_interactive() -> Result<(), Box<dyn std::error::Error>> {
             Ok("Remove Account") => remove_account_interactive()?,
             Ok("Start Server (Dashboard)") => handle_start(None).await?,
             Ok("Exit") | Err(_) => break,
-                        _ => {}
-                    }
-                }
-                Ok(())
-            }
-            
+            _ => {} // Ignore other choices
+        }
+    }
+    Ok(())
+}
