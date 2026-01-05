@@ -105,14 +105,36 @@ fn print_accounts() -> Result<(), Box<dyn std::error::Error>> {
 
             let mut table = comfy_table::Table::new();
             table.load_preset(comfy_table::presets::UTF8_FULL);
-            table.set_header(vec!["Email", "Name", "ID", "Status"]);
+            table.set_header(vec!["Email", "Name", "ID", "Status", "Quota"]);
             
             for acc in accounts {
+                let quota_str = if let Some(quota) = &acc.quota {
+                     if quota.models.is_empty() {
+                        "No models".dimmed().to_string()
+                    } else {
+                        quota.models.iter()
+                            .map(|m| format!("{}: {}%", m.name, m.percentage))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                } else {
+                    "N/A".dimmed().to_string()
+                };
+
+                let status_str = if acc.disabled {
+                    "Disabled".red().to_string()
+                } else if acc.proxy_disabled {
+                    "Proxy Off".yellow().to_string()
+                } else {
+                    "Active".green().to_string()
+                };
+
                 table.add_row(vec![
-                    acc.email,
-                    acc.name.unwrap_or_default(),
-                    acc.id,
-                    if acc.disabled { "Disabled".red().to_string() } else { "Active".green().to_string() }
+                    acc.email.clone(),
+                    acc.name.clone().unwrap_or_default(),
+                    acc.id.clone(),
+                    status_str,
+                    quota_str
                 ]);
             }
             println!("{table}");
