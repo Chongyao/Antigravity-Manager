@@ -2,7 +2,9 @@ mod models;
 mod modules;
 mod commands;
 mod utils;
-mod proxy;  // 反代服务模块
+mod proxy;
+pub mod core;
+pub mod cli;
 pub mod error;
 
 use tauri::Manager;
