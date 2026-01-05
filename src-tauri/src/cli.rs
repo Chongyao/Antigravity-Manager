@@ -6,8 +6,9 @@ use inquire::{Select, Text, Confirm};
 use crate::models::{TokenData};
 use chrono::{DateTime, Utc};
 use std::io::{self, Write};
-use tokio::io::AsyncReadExt;
 use tokio::time::{interval, Duration};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
@@ -59,6 +60,14 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+// 辅助宏：在 Raw Mode 下正确打印换行
+macro_rules! println_raw {
+    ($($arg:tt)*) => {
+        print!("{}\r\n", format!($($arg)*));
+        let _ = io::stdout().flush();
+    };
+}
+
 async fn handle_start(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
     let mut config = match load_app_config() {
         Ok(c) => c.proxy,
@@ -79,52 +88,67 @@ async fn handle_start(port: Option<u16>) -> Result<(), Box<dyn std::error::Error
             let actual_port = instance.config.port;
             let mut refresh_tick = interval(Duration::from_secs(1));
             
+            enable_raw_mode()?;
+            
             loop {
-                let mut buffer = [0; 1];
-                let mut reader = tokio::io::stdin();
-                
                 tokio::select! {
                     _ = refresh_tick.tick() => {
-                        print!("\x1B[2J\x1B[1;1H"); 
-                        io::stdout().flush()?;
+                        let mut stdout = io::stdout();
+                        write!(stdout, "\x1B[2J\x1B[1;1H")?;
+                        stdout.flush()?;
 
-                        println!("{}", "=== Antigravity Server Dashboard ===".cyan().bold());
-                        println!("Status: Running on port {}", actual_port.to_string().green());
-                        println!("Time:   {}", Utc::now().format("%Y-%m-%d %H:%M:%S").to_string().white().bold());
-                        println!();
+                        println_raw!("{}", "=== Antigravity Server Dashboard ===".cyan().bold());
+                        println_raw!("Status:   {}", "Running".green().bold());
+                        println_raw!("Endpoint: {}", format!("http://127.0.0.1:{}", actual_port).white().bold());
+                        println_raw!("Accounts: {}", instance.token_manager.len().to_string().yellow().bold());
+                        println_raw!("Time:     {}", Utc::now().format("%Y-%m-%d %H:%M:%S").to_string().dimmed());
+                        println_raw!("");
 
-                        if let Err(e) = print_accounts() {
-                            println!("Error displaying accounts: {}", e);
+                        let accounts = crate::modules::account::list_accounts().unwrap_or_default();
+                        if accounts.is_empty() {
+                            println_raw!("{}", "No accounts found.".yellow());
+                        } else {
+                            let table = build_accounts_table(accounts);
+                            // 将表格的所有 \n 替换为 \r\n 以便在 Raw Mode 下正确显示
+                            println_raw!("{}", table.to_string().replace('\n', "\r\n"));
                         }
 
-                        println!();
-                        println!("{}", "Controls:".bold());
-                        println!("  {} - Refresh Quotas | {} - Stop Server | {} - Force Redraw", "[r]".yellow(), "[q]".red(), "[c]".blue());
-                        println!();
-                        print!("> ");
-                        io::stdout().flush()?;
+                        println_raw!("");
+                        println_raw!("{}", "Controls:".bold());
+                        println_raw!("  {} - Refresh Quotas | {} - Stop Server", "[r]".yellow(), "[q]".red());
+                        println_raw!("");
+                        print!("> \r");
+                        let _ = io::stdout().flush();
                     }
-                    _ = tokio::signal::ctrl_c() => {
-                        println!("\nShutting down...");
-                        break;
-                    }
-                    read_res = reader.read(&mut buffer) => {
-                        if let Ok(1) = read_res {
-                            match buffer[0] {
-                                b'q' | b'Q' => break,
-                                b'r' | b'R' => {
-                                    println!("\nRefreshing quotas...");
-                                    if let Err(e) = refresh_all_quotas_cli().await {
-                                        println!("Refresh failed: {}", e);
-                                    }
+                    _ = tokio::signal::ctrl_c() => break,
+                    event_res = async {
+                        if event::poll(Duration::from_millis(100)).unwrap_or(false) {
+                            if let Event::Key(key) = event::read().unwrap() {
+                                if key.kind == KeyEventKind::Press {
+                                    return Some(key.code);
                                 }
-                                b'c' | b'C' => {} // Force redraw
-                                _ => {} // Ignore other keys
+                            }
+                        }
+                        None
+                    } => {
+                        if let Some(code) = event_res {
+                            match code {
+                                KeyCode::Char('q') | KeyCode::Char('Q') => break,
+                                KeyCode::Char('r') | KeyCode::Char('R') => {
+                                    let _ = disable_raw_mode();
+                                    println!("\nRefreshing quotas...");
+                                    let _ = refresh_all_quotas_cli().await;
+                                    let _ = enable_raw_mode();
+                                }
+                                _ => {}
                             }
                         }
                     }
                 }
             }
+            
+            let _ = disable_raw_mode();
+            println!("\n{}", "Shutting down...".yellow());
         },
         Err(e) => eprintln!("Error starting server: {}", e),
     }
@@ -149,7 +173,7 @@ async fn handle_status() -> Result<(), Box<dyn std::error::Error>> {
         Ok(resp) => {
             if resp.status().is_success() {
                  println!("{}", "✓ Server is running".green().bold());
-                 println!("  URL: {}", url.replace("/healthz", ""));
+                 println!("  URL: http://127.0.0.1:{}", config.port);
             } else {
                  println!("{} (Status: {})", "✗ Server returned error".red(), resp.status());
             }
@@ -165,7 +189,7 @@ async fn refresh_all_quotas_cli() -> Result<(), Box<dyn std::error::Error>> {
     let mut accounts = crate::modules::account::list_accounts()?;
     for acc in &mut accounts {
         print!("  Refreshing {}... ", acc.email);
-        io::stdout().flush()?;
+        let _ = io::stdout().flush();
         match crate::modules::account::fetch_quota_with_retry(acc).await {
             Ok(quota) => {
                 let _ = crate::modules::account::update_account_quota(&acc.id, quota);
@@ -194,6 +218,63 @@ async fn switch_account_interactive() -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
+fn build_accounts_table(accounts: Vec<crate::models::Account>) -> comfy_table::Table {
+    let mut table = comfy_table::Table::new();
+    table.load_preset(comfy_table::presets::UTF8_FULL);
+    table.set_content_arrangement(comfy_table::ContentArrangement::Dynamic);
+    table.set_header(vec!["Email", "Name", "Status", "Quota"]);
+    
+    for acc in accounts {
+        let quota_str = if let Some(quota) = &acc.quota {
+             if quota.models.is_empty() {
+                "No models".to_string()
+            } else {
+                quota.models.iter()
+                    .map(|m| {
+                        let reset_info = if let Ok(parsed_time) = DateTime::parse_from_rfc3339(&m.reset_time) {
+                            let now = Utc::now();
+                            let diff = parsed_time.with_timezone(&Utc) - now;
+                            if diff.num_seconds() > 0 {
+                                format!("(in {}h {}m)", diff.num_hours(), diff.num_minutes() % 60)
+                            } else {
+                                "(Ready)".to_string()
+                            }
+                        } else {
+                            "".to_string()
+                        };
+                        
+                        let line = format!("{}: {}% {}", m.name, m.percentage, reset_info);
+                        if m.name.to_lowercase().contains("claude") {
+                            line.magenta().to_string()
+                        } else {
+                            line
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        } else {
+            "N/A".to_string()
+        };
+
+        let (status_text, status_color) = if acc.disabled {
+            ("Disabled", comfy_table::Color::Red)
+        } else if acc.proxy_disabled {
+            ("Proxy Off", comfy_table::Color::Yellow)
+        } else {
+            ("Active", comfy_table::Color::Green)
+        };
+
+        table.add_row(vec![
+            comfy_table::Cell::new(&acc.email).add_attribute(comfy_table::Attribute::Bold),
+            comfy_table::Cell::new(&acc.name.clone().unwrap_or_default()),
+            comfy_table::Cell::new(status_text).fg(status_color),
+            comfy_table::Cell::new(quota_str),
+        ]);
+    }
+    table
+}
+
 fn print_accounts() -> Result<(), Box<dyn std::error::Error>> {
     match crate::modules::account::list_accounts() {
         Ok(accounts) => {
@@ -201,61 +282,7 @@ fn print_accounts() -> Result<(), Box<dyn std::error::Error>> {
                 println!("No accounts found.");
                 return Ok(())
             }
-
-            let mut table = comfy_table::Table::new();
-            table.load_preset(comfy_table::presets::UTF8_FULL);
-            table.set_content_arrangement(comfy_table::ContentArrangement::Dynamic);
-            table.set_header(vec!["Email", "Name", "ID", "Status", "Quota"]);
-            
-            for acc in accounts {
-                let quota_str = if let Some(quota) = &acc.quota {
-                     if quota.models.is_empty() {
-                        "No models".to_string()
-                    } else {
-                        quota.models.iter()
-                            .map(|m| {
-                                let reset_info = if let Ok(parsed_time) = DateTime::parse_from_rfc3339(&m.reset_time) {
-                                    let now = Utc::now();
-                                    let diff = parsed_time.with_timezone(&Utc) - now;
-                                    if diff.num_seconds() > 0 {
-                                        format!("(in {}h {}m)", diff.num_hours(), diff.num_minutes() % 60)
-                                    } else {
-                                        "(Ready)".to_string()
-                                    }
-                                } else {
-                                    "".to_string()
-                                };
-                                
-                                let line = format!("{}: {}% {}", m.name, m.percentage, reset_info);
-                                if m.name.to_lowercase().contains("claude") {
-                                    line.magenta().to_string()
-                                } else {
-                                    line
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    }
-                } else {
-                    "N/A".to_string()
-                };
-
-                let (status_text, status_color) = if acc.disabled {
-                    ("Disabled", comfy_table::Color::Red)
-                } else if acc.proxy_disabled {
-                    ("Proxy Off", comfy_table::Color::Yellow)
-                } else {
-                    ("Active", comfy_table::Color::Green)
-                };
-
-                table.add_row(vec![
-                    comfy_table::Cell::new(&acc.email).add_attribute(comfy_table::Attribute::Bold),
-                    comfy_table::Cell::new(&acc.name.clone().unwrap_or_default()),
-                    comfy_table::Cell::new(&acc.id).fg(comfy_table::Color::DarkGrey),
-                    comfy_table::Cell::new(status_text).fg(status_color),
-                    comfy_table::Cell::new(quota_str),
-                ]);
-            }
+            let table = build_accounts_table(accounts);
             println!("{}", table);
         },
         Err(e) => eprintln!("Error: {}", e),
@@ -302,7 +329,7 @@ async fn handle_interactive() -> Result<(), Box<dyn std::error::Error>> {
             Ok("Remove Account") => remove_account_interactive()?,
             Ok("Start Server (Dashboard)") => handle_start(None).await?,
             Ok("Exit") | Err(_) => break,
-            _ => {} // Ignore other choices
+            _ => {}
         }
     }
     Ok(())
