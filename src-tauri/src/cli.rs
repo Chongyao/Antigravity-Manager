@@ -85,7 +85,6 @@ async fn handle_start(port: Option<u16>) -> Result<(), Box<dyn std::error::Error
                 
                 tokio::select! {
                     _ = refresh_tick.tick() => {
-                        // Clear screen and redraw
                         print!("\x1B[2J\x1B[1;1H"); 
                         io::stdout().flush()?;
 
@@ -119,9 +118,7 @@ async fn handle_start(port: Option<u16>) -> Result<(), Box<dyn std::error::Error
                                         println!("Refresh failed: {}", e);
                                     }
                                 }
-                                b'c' | b'C' => {
-                                    // Loop will tick and redraw
-                                }
+                                b'c' | b'C' => {}
                                 _ => {}
                             }
                         }
@@ -211,18 +208,12 @@ fn print_accounts() -> Result<(), Box<dyn std::error::Error>> {
             table.set_header(vec!["Email", "Name", "ID", "Status", "Quota"]);
             
             for acc in accounts {
-                let is_claude_account = acc.email.to_lowercase().contains("claude");
-                let mut contains_claude_model = false;
-
                 let quota_str = if let Some(quota) = &acc.quota {
                      if quota.models.is_empty() {
                         "No models".to_string()
                     } else {
                         quota.models.iter()
                             .map(|m| {
-                                if m.name.to_lowercase().contains("claude") {
-                                    contains_claude_model = true;
-                                }
                                 let reset_info = if let Ok(parsed_time) = DateTime::parse_from_rfc3339(&m.reset_time) {
                                     let now = Utc::now();
                                     let diff = parsed_time.with_timezone(&Utc) - now;
@@ -234,7 +225,13 @@ fn print_accounts() -> Result<(), Box<dyn std::error::Error>> {
                                 } else {
                                     "".to_string()
                                 };
-                                format!("{}: {}% {}", m.name, m.percentage, reset_info)
+                                
+                                let line = format!("{}: {}% {}", m.name, m.percentage, reset_info);
+                                if m.name.to_lowercase().contains("claude") {
+                                    line.magenta().to_string()
+                                } else {
+                                    line
+                                }
                             })
                             .collect::<Vec<_>>()
                             .join("\n")
@@ -251,25 +248,15 @@ fn print_accounts() -> Result<(), Box<dyn std::error::Error>> {
                     ("Active", comfy_table::Color::Green)
                 };
 
-                let highlight_claude = is_claude_account || contains_claude_model;
-                let email_color = if highlight_claude { Some(comfy_table::Color::Magenta) } else { None };
-                let quota_color = if highlight_claude { Some(comfy_table::Color::Magenta) } else { None };
-
-                let mut email_cell = comfy_table::Cell::new(&acc.email).add_attribute(comfy_table::Attribute::Bold);
-                if let Some(c) = email_color { email_cell = email_cell.fg(c); }
-
-                let mut quota_cell = comfy_table::Cell::new(quota_str);
-                if let Some(c) = quota_color { quota_cell = quota_cell.fg(c); }
-
                 table.add_row(vec![
-                    email_cell,
+                    comfy_table::Cell::new(&acc.email).add_attribute(comfy_table::Attribute::Bold),
                     comfy_table::Cell::new(&acc.name.clone().unwrap_or_default()),
                     comfy_table::Cell::new(&acc.id).fg(comfy_table::Color::DarkGrey),
                     comfy_table::Cell::new(status_text).fg(status_color),
-                    quota_cell,
+                    comfy_table::Cell::new(quota_str),
                 ]);
             }
-            println!("{table}");
+            println!("{}", table);
         },
         Err(e) => eprintln!("Error: {}", e),
     }
@@ -315,8 +302,9 @@ async fn handle_interactive() -> Result<(), Box<dyn std::error::Error>> {
             Ok("Remove Account") => remove_account_interactive()?,
             Ok("Start Server (Dashboard)") => handle_start(None).await?,
             Ok("Exit") | Err(_) => break,
-            _ => {}
-        }
-    }
-    Ok(())
-}
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }
+            
